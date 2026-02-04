@@ -172,6 +172,11 @@ type ConversationWorkingSet = {
   // === CONVERSATION META ===
   turnsWithoutProgress: number;
   lastWarningLevel: 'none' | 'gentle' | 'direct' | 'firm';
+  
+  // === ACTIONABILITY TRACKING ===
+  // Helper guidance is allowed ONLY before first actionable input
+  // After first actionable input: draft, refine, or ask targeted clarification only
+  hasFirstActionableInput: boolean;  // Set to true once, never unset
 };
 
 // Helper to create empty CWS
@@ -183,8 +188,62 @@ function createEmptyCWS(): ConversationWorkingSet {
     schedule: { type: 'unknown', detail: null },
     questions: {},
     turnsWithoutProgress: 0,
-    lastWarningLevel: 'none'
+    lastWarningLevel: 'none',
+    hasFirstActionableInput: false  // Set true on first actionable input, never unset
   };
+}
+
+// ============================================================
+// ACTIONABILITY CLASSIFIER
+// ============================================================
+// Determines if a user message is actionable (contains intent/info PAC can act on)
+// vs non-actionable noise (greetings, nonsense, empty)
+
+function classifyActionability(userMessage: string): { actionable: boolean; reason?: string } {
+  const trimmed = userMessage.trim();
+  
+  // Non-actionable: empty or very short
+  if (trimmed.length < 3) {
+    return { actionable: false, reason: 'too_short' };
+  }
+  
+  // Non-actionable: pure greetings/noise
+  const noisePatterns = [
+    /^(hi|hello|hey|yo|sup|hiya|howdy)[\s!.?]*$/i,
+    /^(thanks|thank you|thx|ty)[\s!.?]*$/i,
+    /^(ok|okay|k|sure|yes|no|yep|nope)[\s!.?]*$/i,
+    /^(test|testing|asdf|aaa+|zzz+)[\s!.?]*$/i,
+    /^[\s\p{Emoji}\p{P}]+$/u,  // Only emoji/punctuation
+  ];
+  
+  if (noisePatterns.some(p => p.test(trimmed))) {
+    return { actionable: false, reason: 'noise' };
+  }
+  
+  // Actionable: contains system names, URLs, action verbs, or substantive description
+  const actionableSignals = [
+    // System/tool names
+    /\b(slack|notion|salesforce|hubspot|zendesk|jira|linear|github|airtable|gmail|intercom)\b/i,
+    // URLs or domains
+    /\b([a-zA-Z0-9-]+\.)+[a-zA-Z]{2,}\b/,
+    // Action verbs
+    /\b(connect|sync|monitor|check|update|create|send|fetch|pull|push|notify|alert|when|every|daily|hourly)\b/i,
+    // Workflow language
+    /\b(whenever|if|then|and then|after|before|step|workflow|automate|loop|procedure)\b/i,
+    // Substantive length with verbs
+    /.{20,}/,  // At least 20 chars suggests intent
+  ];
+  
+  if (actionableSignals.some(p => p.test(trimmed))) {
+    return { actionable: true };
+  }
+  
+  // Default: if it's longer than 10 chars, assume actionable
+  if (trimmed.length > 10) {
+    return { actionable: true };
+  }
+  
+  return { actionable: false, reason: 'unclear' };
 }
 
 // PAC Loop Definition - the extracted understanding
@@ -1009,9 +1068,60 @@ function pacGenerateResponseWithCws(
     };
   }
   
+  // === ACTIONABILITY CLASSIFICATION ===
+  // Helper guidance allowed ONLY before first actionable input
+  // After first actionable: draft, refine, or ask targeted clarification
+  const actionability = classifyActionability(userMessage);
+  
   // === Update CWS with reasoning and detect answers ===
   let updatedCws = updateCwsFromReasoning(cws, reasoning, userMessage);
   updatedCws = detectAnswers(userMessage, updatedCws);
+  
+  // Set hasFirstActionableInput once actionable input arrives (never unset)
+  if (actionability.actionable && !updatedCws.hasFirstActionableInput) {
+    updatedCws = { ...updatedCws, hasFirstActionableInput: true };
+  }
+  
+  // === HELPER RECOVERY MECHANISM ===
+  // Helper guidance ONLY as recovery when:
+  // 1. No first actionable input yet, OR
+  // 2. Latest message is non-actionable noise AND we can't apply patch/ask clarification
+  if (!actionability.actionable && !updatedCws.hasFirstActionableInput) {
+    // Before first actionable input - this is handled by creation screen placeholder, not chat
+    // PAC should not emit unsolicited guidance - just wait for actionable input
+    return {
+      response: {
+        type: 'clarification',
+        message: `What would you like to build?`
+      },
+      updatedCws
+    };
+  }
+  
+  // After first actionable input with non-actionable noise - minimal acknowledgment
+  if (!actionability.actionable && updatedCws.hasFirstActionableInput) {
+    // Recovery: acknowledge and re-prompt based on current state
+    const pendingQ = computePendingQuestions(updatedCws);
+    if (pendingQ.length > 0) {
+      const topQ = pendingQ[0];
+      updatedCws = markQuestionAsked(updatedCws, topQ.id, topQ.text, topQ.priority, topQ.sourceId);
+      return {
+        response: {
+          type: 'clarification',
+          message: topQ.text
+        },
+        updatedCws
+      };
+    }
+    // No pending questions - just acknowledge
+    return {
+      response: {
+        type: 'understanding',
+        message: `Got it. Anything else to add?`
+      },
+      updatedCws
+    };
+  }
   
   // === Build understanding summary ===
   const understanding: string[] = [];
@@ -1140,21 +1250,42 @@ function pacGenerateResponseWithCws(
     }
   }
   
-  if (turnsWithoutProgress === 1) {
+  // After first actionable input: NO helper guidance
+  // Ask targeted clarification only
+  if (updatedCws.hasFirstActionableInput) {
+    // Find next unanswered question
+    const nextQ = computePendingQuestions(updatedCws)[0];
+    if (nextQ && canAskQuestion(nextQ.id, updatedCws)) {
+      updatedCws = markQuestionAsked(updatedCws, nextQ.id, nextQ.text, nextQ.priority, nextQ.sourceId);
+      return {
+        response: {
+          type: 'clarification',
+          reasoning: understanding.length > 0 ? understanding : undefined,
+          message: nextQ.text,
+          plan: reasoning
+        },
+        updatedCws
+      };
+    }
+    
+    // No more questions - proceed with what we have
     return {
       response: {
-        type: 'progressive_push',
-        message: `Let me help you define this loop. Tell me:\n\n1. **Which systems?** (e.g., Slack, Notion, Salesforce)\n2. **What should happen?** (e.g., "when X occurs, do Y")`,
+        type: 'plan_ready',
+        reasoning: understanding,
+        message: `Got it. Here's what I'll build:`,
         plan: reasoning
       },
       updatedCws
     };
   }
   
+  // Before first actionable input (recovery from creation screen)
+  // Minimal prompt, no helper guidance in chat
   return {
     response: {
-      type: 'progressive_push',
-      message: `I need concrete details to build your loop:\n\n• **System 1:** (name or URL)\n• **System 2:** (name or URL)\n• **Workflow:** What happens in each?\n• **Frequency:** How often?`,
+      type: 'clarification',
+      message: `What would you like to build?`,
       plan: reasoning
     },
     updatedCws
