@@ -1,0 +1,157 @@
+# Template for dynamically spawned agent instances
+# This file is used by the UI to create new instances via Kubernetes API
+# The UI will replace INSTANCE_ID placeholder with actual instance ID
+
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: perspective-desktop-INSTANCE_ID
+  namespace: perspective
+  labels:
+    app: perspective-desktop
+    instance-id: "INSTANCE_ID"
+    component: desktop
+    managed-by: perspective-ui
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: perspective-desktop
+      instance-id: "INSTANCE_ID"
+  template:
+    metadata:
+      labels:
+        app: perspective-desktop
+        instance-id: "INSTANCE_ID"
+        component: desktop
+    spec:
+      securityContext:
+        runAsUser: 0
+      containers:
+        - name: desktop
+          image: ghcr.io/bytebot-ai/bytebot-desktop:edge
+          ports:
+            - containerPort: 9990
+              name: vnc
+          env:
+            - name: DISPLAY
+              value: ":0"
+          volumeMounts:
+            - name: dshm
+              mountPath: /dev/shm
+          resources:
+            requests:
+              memory: "1Gi"
+              cpu: "500m"
+            limits:
+              memory: "4Gi"
+              cpu: "2000m"
+          securityContext:
+            privileged: true
+      volumes:
+        - name: dshm
+          emptyDir:
+            medium: Memory
+            sizeLimit: 2Gi
+
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: perspective-desktop-INSTANCE_ID
+  namespace: perspective
+  labels:
+    app: perspective-desktop
+    instance-id: "INSTANCE_ID"
+spec:
+  type: ClusterIP
+  ports:
+    - port: 9990
+      targetPort: 9990
+      name: vnc
+  selector:
+    app: perspective-desktop
+    instance-id: "INSTANCE_ID"
+
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: perspective-agent-INSTANCE_ID
+  namespace: perspective
+  labels:
+    app: perspective-agent
+    instance-id: "INSTANCE_ID"
+    component: agent
+    managed-by: perspective-ui
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: perspective-agent
+      instance-id: "INSTANCE_ID"
+  template:
+    metadata:
+      labels:
+        app: perspective-agent
+        instance-id: "INSTANCE_ID"
+        component: agent
+    spec:
+      containers:
+        - name: agent
+          image: ghcr.io/bytebot-ai/bytebot-agent:edge
+          ports:
+            - containerPort: 9991
+              name: http
+          env:
+            - name: DATABASE_URL
+              value: "postgresql://postgres:$(DATABASE_PASSWORD)@perspective-postgres:5432/bytebotdb"
+            - name: DATABASE_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: perspective-secrets
+                  key: DATABASE_PASSWORD
+            - name: BYTEBOT_DESKTOP_BASE_URL
+              value: "http://perspective-desktop-INSTANCE_ID:9990"
+            - name: ANTHROPIC_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: perspective-secrets
+                  key: ANTHROPIC_API_KEY
+            - name: OPENAI_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: perspective-secrets
+                  key: OPENAI_API_KEY
+            - name: GEMINI_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: perspective-secrets
+                  key: GEMINI_API_KEY
+          resources:
+            requests:
+              memory: "256Mi"
+              cpu: "100m"
+            limits:
+              memory: "1Gi"
+              cpu: "1000m"
+
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: perspective-agent-INSTANCE_ID
+  namespace: perspective
+  labels:
+    app: perspective-agent
+    instance-id: "INSTANCE_ID"
+spec:
+  type: ClusterIP
+  ports:
+    - port: 9991
+      targetPort: 9991
+      name: http
+  selector:
+    app: perspective-agent
+    instance-id: "INSTANCE_ID"

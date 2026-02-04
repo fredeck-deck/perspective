@@ -1,0 +1,7 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: perspective
+  labels:
+    app.kubernetes.io/name: perspective
+    app.kubernetes.io/part-of: perspective-platform

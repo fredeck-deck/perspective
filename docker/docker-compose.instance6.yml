@@ -1,0 +1,88 @@
+name: bytebot6
+
+services:
+  bytebot-desktop:
+    build:
+      context: ../packages/
+      dockerfile: bytebotd/Dockerfile
+    image: ghcr.io/bytebot-ai/bytebot-desktop:edge
+    shm_size: "2g"
+    container_name: bytebot-desktop-6
+    restart: unless-stopped
+    hostname: computer-6
+    privileged: true
+    ports:
+      - "60990:9990"
+    environment:
+      - DISPLAY=:0
+      - WALLPAPER_URL=https://images.unsplash.com/photo-1483347756197-71ef80e95f73?w=1920&q=80
+    networks:
+      - bytebot-network
+
+  postgres:
+    image: postgres:16-alpine
+    container_name: bytebot-postgres-6
+    restart: unless-stopped
+    ports:
+      - "65432:5432"
+    environment:
+      - POSTGRES_PASSWORD=postgres
+      - POSTGRES_USER=postgres
+      - POSTGRES_DB=bytebotdb
+    networks:
+      - bytebot-network
+    volumes:
+      - postgres_data_6:/var/lib/postgresql/data
+
+  bytebot-agent:
+    build:
+      context: ../packages/
+      dockerfile: bytebot-agent/Dockerfile
+    image: ghcr.io/bytebot-ai/bytebot-agent:edge
+    container_name: bytebot-agent-6
+    restart: unless-stopped
+    ports:
+      - "60991:9991"
+    environment:
+      - DATABASE_URL=postgresql://postgres:postgres@postgres:5432/bytebotdb
+      - BYTEBOT_DESKTOP_BASE_URL=http://bytebot-desktop:9990
+      - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY}
+      - OPENAI_API_KEY=${OPENAI_API_KEY}
+      - GEMINI_API_KEY=AIzaSyDk22BDzbv6zVz1UyS_Bl31KfDgjCBP3Lo
+    depends_on:
+      - postgres
+    networks:
+      - bytebot-network
+
+  bytebot-ui:
+    build:
+      context: ../packages/
+      dockerfile: bytebot-ui/Dockerfile
+      args:
+        - BYTEBOT_AGENT_BASE_URL=http://bytebot-agent:9991
+        - BYTEBOT_DESKTOP_VNC_URL=http://bytebot-desktop:9990/websockify
+    image: ghcr.io/bytebot-ai/bytebot-ui:edge
+    container_name: bytebot-ui-6
+    restart: unless-stopped
+    ports:
+      - "60992:9992"
+    environment:
+      - NODE_ENV=production
+      - BYTEBOT_AGENT_BASE_URL=http://bytebot-agent:9991
+      - BYTEBOT_DESKTOP_VNC_URL=http://bytebot-desktop:9990/websockify
+      - NEXT_PUBLIC_INSTANCES=[{"name":"Instance 1","uiUrl":"http://localhost:19992","desktopUrl":"http://localhost:19990"},{"name":"Instance 2","uiUrl":"http://localhost:29992","desktopUrl":"http://localhost:29990"},{"name":"Instance 3","uiUrl":"http://localhost:39992","desktopUrl":"http://localhost:39990"},{"name":"Instance 4","uiUrl":"http://localhost:49992","desktopUrl":"http://localhost:49990"},{"name":"Instance 5","uiUrl":"http://localhost:59992","desktopUrl":"http://localhost:59990"},{"name":"Instance 6","uiUrl":"http://localhost:69992","desktopUrl":"http://localhost:69990"},{"name":"Instance 7","uiUrl":"http://localhost:79992","desktopUrl":"http://localhost:79990"},{"name":"Instance 8","uiUrl":"http://localhost:89992","desktopUrl":"http://localhost:89990"},{"name":"Instance 9","uiUrl":"http://localhost:99992","desktopUrl":"http://localhost:99990"}]
+      - INSTANCE_FAVICON=/favicon-instance2.svg
+      - WALLPAPER_URL=${WALLPAPER_URL}
+    depends_on:
+      - bytebot-agent
+    networks:
+      - bytebot-network
+
+networks:
+  bytebot-network:
+    driver: bridge
+
+volumes:
+  postgres_data_6:
+
+

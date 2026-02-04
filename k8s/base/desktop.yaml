@@ -1,0 +1,78 @@
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: perspective-desktop
+  namespace: perspective
+  labels:
+    app: perspective-desktop
+    component: desktop
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: perspective-desktop
+  template:
+    metadata:
+      labels:
+        app: perspective-desktop
+        component: desktop
+    spec:
+      containers:
+        - name: desktop
+          image: northamerica-northeast1-docker.pkg.dev/ethereal-app-378518/perspective/bytebot-desktop:latest
+          ports:
+            - containerPort: 9990
+              name: vnc
+          env:
+            - name: DISPLAY
+              value: ":0"
+          # Shared memory for browser/desktop apps
+          volumeMounts:
+            - name: dshm
+              mountPath: /dev/shm
+          resources:
+            requests:
+              memory: "2Gi"
+              cpu: "1000m"
+              ephemeral-storage: "1Gi"
+            limits:
+              memory: "4Gi"
+              cpu: "2000m"
+              ephemeral-storage: "2Gi"
+          # Note: Autopilot doesn't support privileged containers
+          # Desktop may have limited functionality
+          readinessProbe:
+            httpGet:
+              path: /
+              port: 9990
+            initialDelaySeconds: 10
+            periodSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /
+              port: 9990
+            initialDelaySeconds: 30
+            periodSeconds: 10
+      volumes:
+        - name: dshm
+          emptyDir:
+            medium: Memory
+            sizeLimit: 2Gi
+
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: perspective-desktop
+  namespace: perspective
+  labels:
+    app: perspective-desktop
+spec:
+  type: ClusterIP
+  ports:
+    - port: 9990
+      targetPort: 9990
+      name: vnc
+  selector:
+    app: perspective-desktop

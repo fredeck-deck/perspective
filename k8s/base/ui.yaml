@@ -1,0 +1,132 @@
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: perspective-ui
+  namespace: perspective
+  labels:
+    app: perspective-ui
+    component: ui
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: perspective-ui
+  template:
+    metadata:
+      labels:
+        app: perspective-ui
+        component: ui
+    spec:
+      serviceAccountName: perspective-instance-manager
+      containers:
+        - name: ui
+          image: northamerica-northeast1-docker.pkg.dev/ethereal-app-378518/perspective/bytebot-ui:latest
+          ports:
+            - containerPort: 9992
+              name: http
+          env:
+            - name: NODE_ENV
+              valueFrom:
+                configMapKeyRef:
+                  name: perspective-config
+                  key: NODE_ENV
+            - name: BYTEBOT_AGENT_BASE_URL
+              valueFrom:
+                configMapKeyRef:
+                  name: perspective-config
+                  key: BYTEBOT_AGENT_BASE_URL
+            - name: BYTEBOT_DESKTOP_VNC_URL
+              value: "http://perspective-desktop:9990/websockify"
+            - name: NEXT_PUBLIC_SUPABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: perspective-secrets
+                  key: SUPABASE_URL
+            - name: NEXT_PUBLIC_SUPABASE_ANON_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: perspective-secrets
+                  key: SUPABASE_ANON_KEY
+            # Kubernetes API access for spawning instances
+            - name: KUBERNETES_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+            # Allow self-signed K8s API cert (required for internal API calls)
+            - name: NODE_TLS_REJECT_UNAUTHORIZED
+              value: "0"
+          resources:
+            requests:
+              memory: "256Mi"
+              cpu: "100m"
+            limits:
+              memory: "512Mi"
+              cpu: "500m"
+          readinessProbe:
+            httpGet:
+              path: /
+              port: 9992
+            initialDelaySeconds: 10
+            periodSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /
+              port: 9992
+            initialDelaySeconds: 30
+            periodSeconds: 10
+
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: perspective-ui
+  namespace: perspective
+  labels:
+    app: perspective-ui
+spec:
+  type: ClusterIP
+  ports:
+    - port: 9992
+      targetPort: 9992
+      name: http
+  selector:
+    app: perspective-ui
+
+---
+# ServiceAccount for UI to manage instances via Kubernetes API
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: perspective-instance-manager
+  namespace: perspective
+
+---
+# Role to allow creating/deleting agent instances
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: instance-manager
+  namespace: perspective
+rules:
+  - apiGroups: [""]
+    resources: ["pods", "services", "configmaps"]
+    verbs: ["get", "list", "create", "delete", "watch"]
+  - apiGroups: ["apps"]
+    resources: ["deployments"]
+    verbs: ["get", "list", "create", "delete", "update", "patch", "watch"]
+
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: instance-manager-binding
+  namespace: perspective
+subjects:
+  - kind: ServiceAccount
+    name: perspective-instance-manager
+    namespace: perspective
+roleRef:
+  kind: Role
+  name: instance-manager
+  apiGroup: rbac.authorization.k8s.io

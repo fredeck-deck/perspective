@@ -1,0 +1,27 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+namespace: perspective
+
+resources:
+  - ../../base
+
+# Production-specific patches
+patches:
+  # Increase replicas for UI in production
+  - patch: |-
+      - op: replace
+        path: /spec/replicas
+        value: 2
+    target:
+      kind: Deployment
+      name: perspective-ui
+
+# Production image tags - use our Artifact Registry images
+images:
+  - name: ghcr.io/bytebot-ai/bytebot-ui
+    newName: northamerica-northeast1-docker.pkg.dev/ethereal-app-378518/perspective/bytebot-ui
+    newTag: latest
+  - name: ghcr.io/bytebot-ai/bytebot-agent
+    newName: northamerica-northeast1-docker.pkg.dev/ethereal-app-378518/perspective/bytebot-agent
+    newTag: latest

@@ -1,0 +1,43 @@
+---
+# Ingress for external access via GKE Ingress Controller
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: perspective-ingress
+  namespace: perspective
+  annotations:
+    # GKE-specific annotations
+    kubernetes.io/ingress.class: "gce"
+    # Allow HTTP for initial testing
+    kubernetes.io/ingress.allow-http: "true"
+    # Backend config for websocket support
+    cloud.google.com/backend-config: '{"default": "perspective-backend-config"}'
+spec:
+  defaultBackend:
+    service:
+      name: perspective-ui
+      port:
+        number: 9992
+  rules:
+    - http:
+        paths:
+          # UI routes
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: perspective-ui
+                port:
+                  number: 9992
+
+---
+# Backend config for websocket support
+apiVersion: cloud.google.com/v1
+kind: BackendConfig
+metadata:
+  name: perspective-backend-config
+  namespace: perspective
+spec:
+  timeoutSec: 3600  # 1 hour timeout for websocket connections
+  connectionDraining:
+    drainingTimeoutSec: 60

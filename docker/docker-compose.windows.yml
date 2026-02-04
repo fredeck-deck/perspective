@@ -1,0 +1,112 @@
+# -----------------------------------------------------------------------------
+# Bytebot Windows Docker Compose Configuration
+# -----------------------------------------------------------------------------
+# This configuration runs bytebot with Windows containers.
+#
+# REQUIREMENTS:
+# 1. Docker Desktop with Windows containers enabled
+# 2. Windows 10/11 Pro or Windows Server 2019/2022
+# 3. Switch Docker to Windows containers mode
+#
+# USAGE:
+#   docker-compose -f docker-compose.windows.yml up -d
+#
+# NOTE: The postgres and bytebot-agent services run in Linux containers (WSL2)
+#       while bytebot-desktop-windows runs as a Windows container.
+#       You may need to run these separately or use Docker Compose with
+#       --compatibility mode.
+# -----------------------------------------------------------------------------
+
+name: bytebot-windows
+
+services:
+  # Windows Desktop Environment
+  bytebot-desktop-windows:
+    build:
+      context: ../packages/
+      dockerfile: bytebotd/Dockerfile.windows
+    image: bytebot-desktop-windows:latest
+    container_name: bytebot-desktop-windows
+    isolation: process  # Use process isolation for better performance
+    restart: unless-stopped
+    ports:
+      - "19990:9990"  # bytebotd API
+      - "15900:5900"  # VNC Server
+    environment:
+      - BYTEBOT_PLATFORM=windows
+      - NODE_ENV=production
+    networks:
+      - bytebot-network
+    volumes:
+      - desktop_data:C:\Users\ContainerUser
+
+  # PostgreSQL Database (Linux container - runs in WSL2)
+  postgres:
+    image: postgres:16-alpine
+    container_name: bytebot-postgres-windows
+    restart: unless-stopped
+    ports:
+      - "15432:5432"
+    environment:
+      - POSTGRES_PASSWORD=postgres
+      - POSTGRES_USER=postgres
+      - POSTGRES_DB=bytebotdb
+    networks:
+      - bytebot-network
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    platform: linux/amd64
+
+  # Bytebot Agent (Linux container - runs in WSL2)
+  bytebot-agent:
+    build:
+      context: ../packages/
+      dockerfile: bytebot-agent/Dockerfile
+    image: ghcr.io/bytebot-ai/bytebot-agent:edge
+    container_name: bytebot-agent-windows
+    restart: unless-stopped
+    ports:
+      - "19991:9991"
+    environment:
+      - DATABASE_URL=${DATABASE_URL:-postgresql://postgres:postgres@postgres:5432/bytebotdb}
+      - BYTEBOT_DESKTOP_BASE_URL=${BYTEBOT_DESKTOP_BASE_URL:-http://bytebot-desktop-windows:9990}
+      - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY}
+      - OPENAI_API_KEY=${OPENAI_API_KEY}
+      - GEMINI_API_KEY=${GEMINI_API_KEY}
+    depends_on:
+      - postgres
+    networks:
+      - bytebot-network
+    platform: linux/amd64
+
+  # Bytebot UI (Linux container - runs in WSL2)
+  bytebot-ui:
+    build:
+      context: ../packages/
+      dockerfile: bytebot-ui/Dockerfile
+      args:
+        - BYTEBOT_AGENT_BASE_URL=${BYTEBOT_AGENT_BASE_URL:-http://bytebot-agent:9991}
+        - BYTEBOT_DESKTOP_VNC_URL=${BYTEBOT_DESKTOP_VNC_URL:-http://bytebot-desktop-windows:5900}
+    image: ghcr.io/bytebot-ai/bytebot-ui:edge
+    container_name: bytebot-ui-windows
+    restart: unless-stopped
+    ports:
+      - "19992:9992"
+    environment:
+      - NODE_ENV=production
+      - BYTEBOT_AGENT_BASE_URL=${BYTEBOT_AGENT_BASE_URL:-http://bytebot-agent:9991}
+      - BYTEBOT_DESKTOP_VNC_URL=${BYTEBOT_DESKTOP_VNC_URL:-http://bytebot-desktop-windows:5900}
+      - INSTANCE_FAVICON=/favicon-windows.svg
+    depends_on:
+      - bytebot-agent
+    networks:
+      - bytebot-network
+    platform: linux/amd64
+
+networks:
+  bytebot-network:
+    driver: bridge
+
+volumes:
+  postgres_data:
+  desktop_data:

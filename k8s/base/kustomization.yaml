@@ -1,0 +1,28 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+namespace: perspective
+
+resources:
+  - namespace.yaml
+  - configmap.yaml
+  - secrets.yaml
+  - postgres.yaml
+  - desktop.yaml
+  - agent.yaml
+  - ui.yaml
+  - ingress.yaml
+
+# Common labels applied to all resources
+commonLabels:
+  app.kubernetes.io/part-of: perspective-platform
+  app.kubernetes.io/managed-by: kustomize
+
+# Image configuration - can be overridden in overlays
+images:
+  - name: ghcr.io/bytebot-ai/bytebot-desktop
+    newTag: edge
+  - name: ghcr.io/bytebot-ai/bytebot-agent
+    newTag: edge
+  - name: ghcr.io/bytebot-ai/bytebot-ui
+    newTag: edge

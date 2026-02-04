@@ -1,0 +1,239 @@
+// This is your Prisma schema file,
+// learn more about it in the docs: https://pris.ly/d/prisma-schema
+
+// Looking for ways to speed up your queries, or scale easily with your serverless or edge functions?
+// Try Prisma Accelerate: https://pris.ly/cli/accelerate-init
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum TaskStatus {
+  PENDING
+  RUNNING
+  NEEDS_HELP
+  NEEDS_REVIEW
+  COMPLETED
+  CANCELLED
+  FAILED
+}
+
+enum TaskPriority {
+  LOW
+  MEDIUM
+  HIGH
+  URGENT
+}
+
+enum Role {
+  USER
+  ASSISTANT
+}
+
+enum TaskType {
+  IMMEDIATE
+  SCHEDULED
+}
+
+model Task {
+  id            String        @id @default(uuid())
+  description   String
+  type          TaskType      @default(IMMEDIATE)
+  status        TaskStatus    @default(PENDING)
+  priority      TaskPriority  @default(MEDIUM)
+  control       Role          @default(ASSISTANT)
+  createdAt     DateTime      @default(now())
+  createdBy     Role          @default(USER)
+  scheduledFor  DateTime?
+  updatedAt     DateTime      @updatedAt
+  executedAt    DateTime?
+  completedAt   DateTime?
+  queuedAt      DateTime?
+  error         String?
+  result        Json?
+  // Example: 
+  // { "provider": "anthropic", "name": "claude-opus-4-20250514", "title": "Claude Opus 4" }
+  model         Json
+  messages      Message[]
+  summaries     Summary[]
+  files         File[]
+}
+
+model Summary {
+  id             String     @id @default(uuid())
+  content        String
+  createdAt      DateTime   @default(now())
+  updatedAt      DateTime   @updatedAt
+  messages       Message[]  // One-to-many relationship: one Summary has many Messages
+
+  task      Task        @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  taskId    String
+  
+  // Self-referential relationship
+  parentSummary  Summary?   @relation("SummaryHierarchy", fields: [parentId], references: [id])
+  parentId       String?
+  childSummaries Summary[]  @relation("SummaryHierarchy")
+}
+
+model Message {
+  id        String      @id @default(uuid())
+  // Content field follows Anthropic's content blocks structure
+  // Example: 
+  // [
+  //   {"type": "text", "text": "Hello world"},
+  //   {"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": "..."}}
+  // ]
+  content   Json
+  role      Role @default(ASSISTANT)
+  createdAt DateTime    @default(now())
+  updatedAt DateTime    @updatedAt
+  task      Task        @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  taskId    String
+  summary   Summary?    @relation(fields: [summaryId], references: [id])
+  summaryId String?     // Optional foreign key to Summary
+}
+
+model File {
+  id            String      @id @default(uuid())
+  name          String
+  type          String      // MIME type
+  size          Int         // Size in bytes
+  data          String      // Base64 encoded file data
+  createdAt     DateTime    @default(now())
+  updatedAt     DateTime    @updatedAt
+  
+  // Relations
+  task          Task        @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  taskId        String
+}
+
+// Learning system models for reCAPTCHA score optimization
+
+model BrowsingSession {
+  id            String      @id @default(uuid())
+  startedAt     DateTime    @default(now())
+  endedAt       DateTime?
+  
+  // Score tracking
+  initialScore  Float?      // Score before browsing sequence
+  finalScore    Float?      // Score after browsing sequence
+  scoreChange   Float?      // Computed: finalScore - initialScore
+  
+  // Session metadata
+  sequenceName  String?     // Name of the browsing sequence used
+  sequenceText  String?     // Full text of the browsing sequence
+  
+  // Relations
+  actions       BrowsingAction[]
+  
+  createdAt     DateTime    @default(now())
+  updatedAt     DateTime    @updatedAt
+}
+
+model BrowsingAction {
+  id            String      @id @default(uuid())
+  
+  // Action details
+  actionType    String      // navigate, click, scroll, type, wait
+  url           String?     // URL visited (for navigate actions)
+  domain        String?     // Domain extracted from URL
+  duration      Int?        // Duration in milliseconds
+  
+  // Additional metadata
+  metadata      Json?       // Additional action-specific data
+  
+  // Ordering
+  sequenceOrder Int         // Order within the session
+  
+  // Relations
+  session       BrowsingSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  sessionId     String
+  
+  createdAt     DateTime    @default(now())
+}
+
+model ScoreRecord {
+  id            String      @id @default(uuid())
+  score         Float       // reCAPTCHA score (0.0 to 1.0)
+  url           String?     // URL where score was detected
+  
+  // Context
+  taskId        String?     // Related task if any
+  sessionId     String?     // Related browsing session if any
+  
+  createdAt     DateTime    @default(now())
+}
+
+model LearningInsight {
+  id            String      @id @default(uuid())
+
+  // Insight type
+  insightType   String      // correlation, pattern, recommendation
+
+  // Feature analysis
+  feature       String      // e.g., "domain_diversity", "session_duration", "scroll_frequency"
+  correlation   Float?      // Correlation coefficient with score improvement
+  importance    Float?      // Feature importance from ML model
+
+  // Insight content
+  description   String      // Human-readable description
+  recommendation String?    // Actionable recommendation
+
+  // Statistical data
+  sampleSize    Int         // Number of sessions analyzed
+  confidence    Float?      // Confidence level
+
+  createdAt     DateTime    @default(now())
+  updatedAt     DateTime    @updatedAt
+}
+
+// ============================================
+// Credential Vault Models
+// ============================================
+
+model VaultService {
+  id              String       @id @default(uuid())
+  name            String       // Service name (e.g., "Amazon Seller", "DHL")
+  icon            String?      // Icon identifier or URL
+  website         String?      // Default website URL for the service
+  notes           String?      // Optional notes about the service
+  needsAttention  Boolean      @default(false) // Flag for credentials needing attention
+
+  // Relations
+  credentials     Credential[]
+
+  createdAt       DateTime     @default(now())
+  updatedAt       DateTime     @updatedAt
+
+  @@unique([name])
+}
+
+model Credential {
+  id              String       @id @default(uuid())
+  name            String       // Credential set name (e.g., "Set 1", "Production", "Staging")
+  username        String       // Username/email for login
+  password        String       // Encrypted password
+  otpSecret       String?      // TOTP secret for 2FA (encrypted)
+  website         String?      // Override website URL for this credential
+  notes           String?      // Optional notes
+
+  // Status tracking
+  lastUsed        DateTime?    // When credential was last used for login
+  expiresAt       DateTime?    // Password expiration date
+  isActive        Boolean      @default(true)
+
+  // Relations
+  service         VaultService @relation(fields: [serviceId], references: [id], onDelete: Cascade)
+  serviceId       String
+
+  createdAt       DateTime     @default(now())
+  updatedAt       DateTime     @updatedAt
+
+  @@index([serviceId])
+}
+

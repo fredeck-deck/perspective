@@ -1,0 +1,130 @@
+# -----------------------------------------------------------------------------
+# Bytebot Windows Dockerfile - Virtual Desktop Environment
+# -----------------------------------------------------------------------------
+# NOTE: This Dockerfile requires Windows containers and a Windows Docker host.
+# Run with: docker build -f Dockerfile.windows -t bytebot-windows .
+# -----------------------------------------------------------------------------
+
+# Use Windows Server Core with Visual Studio Build Tools
+FROM mcr.microsoft.com/windows/servercore:ltsc2022
+
+# Set shell to PowerShell
+SHELL ["powershell", "-Command", "$ErrorActionPreference = 'Stop'; $ProgressPreference = 'SilentlyContinue';"]
+
+# -----------------------------------------------------------------------------
+# 1. Environment setup
+# -----------------------------------------------------------------------------
+# Set environment variables
+ENV BYTEBOT_PLATFORM=windows
+ENV NODE_ENV=production
+
+# Create directories
+RUN New-Item -ItemType Directory -Force -Path C:\bytebot\bytebotd | Out-Null; \
+    New-Item -ItemType Directory -Force -Path C:\bytebot\shared | Out-Null; \
+    New-Item -ItemType Directory -Force -Path C:\bytebot\screenshots | Out-Null; \
+    New-Item -ItemType Directory -Force -Path C:\Users\ContainerUser\Desktop | Out-Null
+
+# -----------------------------------------------------------------------------
+# 2. Install Chocolatey package manager
+# -----------------------------------------------------------------------------
+RUN Set-ExecutionPolicy Bypass -Scope Process -Force; \
+    [System.Net.ServicePointManager]::SecurityProtocol = [System.Net.ServicePointManager]::SecurityProtocol -bor 3072; \
+    iex ((New-Object System.Net.WebClient).DownloadString('https://community.chocolatey.org/install.ps1'))
+
+# -----------------------------------------------------------------------------
+# 3. Install system dependencies using Chocolatey
+# -----------------------------------------------------------------------------
+RUN choco install -y nodejs-lts --version=20.10.0; \
+    choco install -y git; \
+    choco install -y python3; \
+    choco install -y visualstudio2022buildtools --package-parameters "--add Microsoft.VisualStudio.Workload.VCTools --includeRecommended"; \
+    choco install -y cmake --installargs 'ADD_CMAKE_TO_PATH=System'
+
+# Refresh environment variables
+RUN refreshenv
+
+# -----------------------------------------------------------------------------
+# 4. Install applications
+# -----------------------------------------------------------------------------
+# Install Microsoft Edge (usually pre-installed on Windows Server)
+# Install Visual Studio Code
+RUN choco install -y vscode
+
+# Install 1Password (Windows version)
+RUN choco install -y 1password
+
+# Install Windows Terminal
+RUN choco install -y microsoft-windows-terminal
+
+# -----------------------------------------------------------------------------
+# 5. Install VNC Server for remote desktop access
+# -----------------------------------------------------------------------------
+# Install TightVNC for remote desktop access
+RUN choco install -y tightvnc
+
+# Configure TightVNC for remote access
+RUN $vncPassword = 'bytebot123'; \
+    $vncReg = 'HKLM:\SOFTWARE\TightVNC\Server'; \
+    if (!(Test-Path $vncReg)) { New-Item -Path $vncReg -Force | Out-Null }; \
+    Set-ItemProperty -Path $vncReg -Name 'Password' -Value ([System.Text.Encoding]::ASCII.GetBytes($vncPassword))
+
+# -----------------------------------------------------------------------------
+# 6. Application setup (bytebotd)
+# -----------------------------------------------------------------------------
+# Copy package files
+COPY ./shared/ C:/bytebot/shared/
+COPY ./bytebotd/ C:/bytebot/bytebotd/
+
+WORKDIR C:/bytebot/bytebotd
+
+# Install npm dependencies
+RUN npm install --build-from-source
+
+# Build the application
+RUN npm run build
+
+# -----------------------------------------------------------------------------
+# 7. Install libnut for Windows
+# -----------------------------------------------------------------------------
+# Clone and build libnut-core for Windows
+WORKDIR C:/compile
+
+RUN git clone https://github.com/ZachJW34/libnut-core.git; \
+    cd libnut-core; \
+    npm install; \
+    npm run build:release
+
+# Copy the built libnut.node to the correct location
+RUN Copy-Item -Force C:\compile\libnut-core\build\Release\libnut.node C:\bytebot\bytebotd\node_modules\@nut-tree-fork\libnut-win32\build\Release\libnut.node
+
+# Clean up compile directory
+RUN Remove-Item -Recurse -Force C:\compile
+
+WORKDIR C:/bytebot/bytebotd
+
+# -----------------------------------------------------------------------------
+# 8. Create startup script
+# -----------------------------------------------------------------------------
+RUN @' \
+# Start VNC Server \
+Start-Process -FilePath "C:\Program Files\TightVNC\tvnserver.exe" -ArgumentList "-run" -NoNewWindow \
+\
+# Wait for VNC to start \
+Start-Sleep -Seconds 5 \
+\
+# Start bytebotd \
+node C:\bytebot\bytebotd\dist\main.js \
+'@ | Out-File -FilePath C:\bytebot\start.ps1 -Encoding UTF8
+
+# -----------------------------------------------------------------------------
+# 9. Port configuration
+# -----------------------------------------------------------------------------
+# - Port 9990: bytebotd API and VNC
+EXPOSE 9990
+EXPOSE 5900
+
+# -----------------------------------------------------------------------------
+# 10. Runtime
+# -----------------------------------------------------------------------------
+# Start the application
+CMD ["powershell", "-File", "C:\\bytebot\\start.ps1"]

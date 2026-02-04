@@ -1,0 +1,85 @@
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: perspective-agent
+  namespace: perspective
+  labels:
+    app: perspective-agent
+    component: agent
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: perspective-agent
+  template:
+    metadata:
+      labels:
+        app: perspective-agent
+        component: agent
+    spec:
+      containers:
+        - name: agent
+          image: northamerica-northeast1-docker.pkg.dev/ethereal-app-378518/perspective/bytebot-agent:latest
+          ports:
+            - containerPort: 9991
+              name: http
+          env:
+            - name: DATABASE_URL
+              value: "postgresql://postgres:changeme-in-production@perspective-postgres:5432/bytebotdb"
+            - name: BYTEBOT_DESKTOP_BASE_URL
+              valueFrom:
+                configMapKeyRef:
+                  name: perspective-config
+                  key: BYTEBOT_DESKTOP_BASE_URL
+            - name: ANTHROPIC_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: perspective-secrets
+                  key: ANTHROPIC_API_KEY
+            - name: OPENAI_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: perspective-secrets
+                  key: OPENAI_API_KEY
+            - name: GEMINI_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: perspective-secrets
+                  key: GEMINI_API_KEY
+          resources:
+            requests:
+              memory: "256Mi"
+              cpu: "100m"
+            limits:
+              memory: "1Gi"
+              cpu: "1000m"
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 9991
+            initialDelaySeconds: 10
+            periodSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: 9991
+            initialDelaySeconds: 30
+            periodSeconds: 10
+
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: perspective-agent
+  namespace: perspective
+  labels:
+    app: perspective-agent
+spec:
+  type: ClusterIP
+  ports:
+    - port: 9991
+      targetPort: 9991
+      name: http
+  selector:
+    app: perspective-agent

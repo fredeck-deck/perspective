@@ -1,0 +1,98 @@
+name: bytebot
+
+services:
+  bytebot-desktop:
+    # Build from source
+    build:
+      context: ../packages/
+      dockerfile: bytebotd/Dockerfile
+    # Use pre-built image
+    image: ghcr.io/bytebot-ai/bytebot-desktop:edge
+    shm_size: "2g"
+    container_name: bytebot-desktop
+    restart: unless-stopped
+    hostname: computer
+    privileged: true
+    ports:
+      - "19990:9990" # bytebotd service & noVNC
+    environment:
+      - DISPLAY=:0
+      - WALLPAPER_URL=https://images.unsplash.com/photo-1483347756197-71ef80e95f73?w=1920&q=80
+    networks:
+      - bytebot-network
+
+  postgres:
+    image: postgres:16-alpine
+    container_name: bytebot-postgres
+    restart: unless-stopped
+    ports:
+      - "15432:5432"
+    environment:
+      - POSTGRES_PASSWORD=postgres
+      - POSTGRES_USER=postgres
+      - POSTGRES_DB=bytebotdb
+    networks:
+      - bytebot-network
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+
+  bytebot-agent:
+    build:
+      context: ../packages/
+      dockerfile: bytebot-agent/Dockerfile
+    # Use pre-built image
+    image: ghcr.io/bytebot-ai/bytebot-agent:edge
+    container_name: bytebot-agent
+    restart: unless-stopped
+    ports:
+      - "19991:9991"
+    environment:
+      - DATABASE_URL=${DATABASE_URL:-postgresql://postgres:postgres@postgres:5432/bytebotdb}
+      - BYTEBOT_DESKTOP_BASE_URL=${BYTEBOT_DESKTOP_BASE_URL:-http://bytebot-desktop:9990}
+      - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY}
+      - OPENAI_API_KEY=${OPENAI_API_KEY}
+      - GEMINI_API_KEY=AIzaSyDk22BDzbv6zVz1UyS_Bl31KfDgjCBP3Lo
+    depends_on:
+      - postgres
+    networks:
+      - bytebot-network
+
+  bytebot-ui:
+    build:
+      context: ../packages/
+      dockerfile: bytebot-ui/Dockerfile
+      args:
+        - BYTEBOT_AGENT_BASE_URL=${BYTEBOT_AGENT_BASE_URL:-http://bytebot-agent:9991}
+        - BYTEBOT_DESKTOP_VNC_URL=${BYTEBOT_DESKTOP_VNC_URL:-http://bytebot-desktop:9990/websockify}
+        - NEXT_PUBLIC_SUPABASE_URL=${NEXT_PUBLIC_SUPABASE_URL}
+        - NEXT_PUBLIC_SUPABASE_ANON_KEY=${NEXT_PUBLIC_SUPABASE_ANON_KEY}
+    # Use pre-built image
+    image: ghcr.io/bytebot-ai/bytebot-ui:edge
+    container_name: bytebot-ui
+    restart: unless-stopped
+    ports:
+      - "19992:9992"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      # - /Users/yg/bytebot2:/bytebot2:ro  # Commented out - path doesn't exist
+    environment:
+      - NODE_ENV=production
+      - BYTEBOT_AGENT_BASE_URL=${BYTEBOT_AGENT_BASE_URL:-http://bytebot-agent:9991}
+      - BYTEBOT_DESKTOP_VNC_URL=${BYTEBOT_DESKTOP_VNC_URL:-http://bytebot-desktop:9990/websockify}
+      - INSTANCE_FAVICON=/favicon-instance1.svg
+      - NEXT_PUBLIC_INSTANCES=[{"name":"Instance 1","uiUrl":"http://localhost:19992","desktopUrl":"http://localhost:19990"},{"name":"Instance 2","uiUrl":"http://localhost:29992","desktopUrl":"http://localhost:29990"},{"name":"Instance 3","uiUrl":"http://localhost:39992","desktopUrl":"http://localhost:39990"},{"name":"Instance 4","uiUrl":"http://localhost:49992","desktopUrl":"http://localhost:49990"},{"name":"Instance 5","uiUrl":"http://localhost:59992","desktopUrl":"http://localhost:59990"},{"name":"Instance 6","uiUrl":"http://localhost:60992","desktopUrl":"http://localhost:60990"},{"name":"Instance 7","uiUrl":"http://localhost:61992","desktopUrl":"http://localhost:61990"},{"name":"Instance 8","uiUrl":"http://localhost:62992","desktopUrl":"http://localhost:62990"},{"name":"Instance 9","uiUrl":"http://localhost:63992","desktopUrl":"http://localhost:63990"}]
+      - NEXT_PUBLIC_WHITELISTED_BROADCAST=[{"name":"Instance 1","uiUrl":"http://host.docker.internal:19992"},{"name":"Instance 2","uiUrl":"http://host.docker.internal:29992"},{"name":"Instance 3","uiUrl":"http://host.docker.internal:39992"},{"name":"Instance 4","uiUrl":"http://host.docker.internal:49992"},{"name":"Instance 5","uiUrl":"http://host.docker.internal:59992"},{"name":"Instance 6","uiUrl":"http://host.docker.internal:60992"},{"name":"Instance 7","uiUrl":"http://host.docker.internal:61992"},{"name":"Instance 8","uiUrl":"http://host.docker.internal:62992"},{"name":"Instance 9","uiUrl":"http://host.docker.internal:63992"}]
+      - WALLPAPER_URL=${WALLPAPER_URL}
+      - NEXT_PUBLIC_SUPABASE_URL=${NEXT_PUBLIC_SUPABASE_URL}
+      - NEXT_PUBLIC_SUPABASE_ANON_KEY=${NEXT_PUBLIC_SUPABASE_ANON_KEY}
+    depends_on:
+      - bytebot-agent
+    networks:
+      - bytebot-network
+
+networks:
+  bytebot-network:
+    driver: bridge
+
+volumes:
+  postgres_data:

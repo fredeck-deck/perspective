@@ -1,0 +1,101 @@
+# -----------------------------------------------------------------------------
+# Bytebot Windows Docker Compose Configuration - Instance 5
+# -----------------------------------------------------------------------------
+# REQUIREMENTS:
+# 1. Docker Desktop with Windows containers enabled
+# 2. Windows 10/11 Pro or Windows Server 2019/2022
+#
+# USAGE:
+#   docker-compose -f docker-compose.windows-instance5.yml up -d
+# -----------------------------------------------------------------------------
+
+name: bytebot-windows-5
+
+services:
+  bytebot-desktop-windows:
+    build:
+      context: ../packages/
+      dockerfile: bytebotd/Dockerfile.windows
+    image: bytebot-desktop-windows:latest
+    container_name: bytebot-desktop-windows-5
+    isolation: process
+    restart: unless-stopped
+    ports:
+      - "59990:9990"  # bytebotd API
+      - "55900:5900"  # VNC Server
+    environment:
+      - BYTEBOT_PLATFORM=windows
+      - NODE_ENV=production
+    networks:
+      - bytebot-network-5
+    volumes:
+      - desktop_data_5:C:\Users\ContainerUser
+
+  postgres:
+    image: postgres:16-alpine
+    container_name: bytebot-postgres-windows-5
+    restart: unless-stopped
+    ports:
+      - "55432:5432"
+    environment:
+      - POSTGRES_PASSWORD=postgres
+      - POSTGRES_USER=postgres
+      - POSTGRES_DB=bytebotdb
+    networks:
+      - bytebot-network-5
+    volumes:
+      - postgres_data_5:/var/lib/postgresql/data
+    platform: linux/amd64
+
+  bytebot-agent:
+    build:
+      context: ../packages/
+      dockerfile: bytebot-agent/Dockerfile
+    image: ghcr.io/bytebot-ai/bytebot-agent:edge
+    container_name: bytebot-agent-windows-5
+    restart: unless-stopped
+    ports:
+      - "59991:9991"
+    environment:
+      - DATABASE_URL=${DATABASE_URL:-postgresql://postgres:postgres@postgres:5432/bytebotdb}
+      - BYTEBOT_DESKTOP_BASE_URL=${BYTEBOT_DESKTOP_BASE_URL:-http://bytebot-desktop-windows:9990}
+      - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY}
+      - OPENAI_API_KEY=${OPENAI_API_KEY}
+      - GEMINI_API_KEY=${GEMINI_API_KEY}
+    depends_on:
+      - postgres
+    networks:
+      - bytebot-network-5
+    platform: linux/amd64
+
+  bytebot-ui:
+    build:
+      context: ../packages/
+      dockerfile: bytebot-ui/Dockerfile
+      args:
+        - BYTEBOT_AGENT_BASE_URL=${BYTEBOT_AGENT_BASE_URL:-http://bytebot-agent:9991}
+        - BYTEBOT_DESKTOP_VNC_URL=${BYTEBOT_DESKTOP_VNC_URL:-http://bytebot-desktop-windows:5900}
+    image: ghcr.io/bytebot-ai/bytebot-ui:edge
+    container_name: bytebot-ui-windows-5
+    restart: unless-stopped
+    ports:
+      - "59992:9992"
+    environment:
+      - NODE_ENV=production
+      - BYTEBOT_AGENT_BASE_URL=${BYTEBOT_AGENT_BASE_URL:-http://bytebot-agent:9991}
+      - BYTEBOT_DESKTOP_VNC_URL=${BYTEBOT_DESKTOP_VNC_URL:-http://bytebot-desktop-windows:5900}
+      - INSTANCE_FAVICON=/favicon-instance2.svg
+      - NEXT_PUBLIC_INSTANCES=[{"name":"Instance 1","uiUrl":"http://localhost:19992","desktopUrl":"http://localhost:19990"},{"name":"Instance 2","uiUrl":"http://localhost:29992","desktopUrl":"http://localhost:29990"},{"name":"Instance 3","uiUrl":"http://localhost:39992","desktopUrl":"http://localhost:39990"},{"name":"Instance 4","uiUrl":"http://localhost:49992","desktopUrl":"http://localhost:49990"},{"name":"Instance 5","uiUrl":"http://localhost:59992","desktopUrl":"http://localhost:59990"},{"name":"Instance 6","uiUrl":"http://localhost:60992","desktopUrl":"http://localhost:60990"}]
+    depends_on:
+      - bytebot-agent
+    networks:
+      - bytebot-network-5
+    platform: linux/amd64
+
+networks:
+  bytebot-network-5:
+    driver: bridge
+
+volumes:
+  postgres_data_5:
+  desktop_data_5:
