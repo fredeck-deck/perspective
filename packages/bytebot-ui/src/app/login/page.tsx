@@ -504,15 +504,29 @@ function pacExtractReasoning(
   // ============================================================
   // Steps describe WHAT the agent does, in order
   
-  // Look for explicit numbered steps
-  const numberedStepPattern = /(?:^|\n)\s*(\d+)[.\)]\s*(.+?)(?=(?:\n\s*\d+[.\)])|$)/gm;
-  const numberedMatches = [...userMessage.matchAll(numberedStepPattern)];
+  // Look for explicit numbered steps - multiple patterns
+  // Pattern 1: "1. step" or "1) step" at line start
+  const lineStartPattern = /(?:^|\n)\s*(\d+)[.\)]\s*(.+?)(?=(?:\n\s*\d+[.\)])|$)/gm;
+  // Pattern 2: "Step 1," or "Step 1." or "step 1:" inline
+  const stepKeywordPattern = /step\s*(\d+)[,.:]\s*(.+?)(?=step\s*\d+|$)/gi;
+  
+  let numberedMatches = [...userMessage.matchAll(lineStartPattern)];
+  
+  // If no line-start numbers, try "Step N" format
+  if (numberedMatches.length === 0) {
+    numberedMatches = [...userMessage.matchAll(stepKeywordPattern)];
+  }
   
   if (numberedMatches.length > 0) {
     // User gave explicit numbered steps - use these
-    result.steps = numberedMatches.map((m, i) => ({
+    // Sort by step number to ensure correct order
+    const sortedMatches = numberedMatches
+      .map(m => ({ num: parseInt(m[1]), desc: m[2].trim() }))
+      .sort((a, b) => a.num - b.num);
+    
+    result.steps = sortedMatches.map((m, i) => ({
       id: i + 1,
-      description: m[2].trim()
+      description: m.desc
     }));
   } else {
     // Extract steps from action verbs and flow words
@@ -5401,12 +5415,9 @@ export default function LoginPage() {
   
   // Reset task chat when starting new task
   const resetTaskChat = useCallback(() => {
-    setTaskChatMessages([{
-      id: 'task_welcome',
-      role: 'assistant',
-      type: 'text',
-      text: 'Describe the procedure you want to create. Include what the agent should do, which system they\'ll work in, and the steps involved.\n\nFor example: "When a customer asks about their payment schedule on Zendesk, look up their account in Loandisk and respond with the next 3 payment dates."'
-    }]);
+    // NO helper message in chat - guidance belongs in placeholder text only
+    // PAC should NEVER post a message before user's first input
+    setTaskChatMessages([]);
     setTaskChatInput('');
   }, []);
   
@@ -7323,8 +7334,8 @@ export default function LoginPage() {
       return; // Exit immediately - no loop creation during onboarding
     }
     
-    // POST-ONBOARDING ONLY: Create new thread with welcome message
-    createNewThread(undefined, true);
+    // POST-ONBOARDING ONLY: Create new thread - NO welcome message, PAC responds only to user input
+    createNewThread(undefined, false);
     setIntent("");
     setHeaderMenuOpen(false);
     
@@ -8647,13 +8658,8 @@ export default function LoginPage() {
           escalationRules: task.escalationRules || '',
           status: task.status
         });
-        // Reset chat for this task
-        setTaskChatMessages([{
-          id: 'task_welcome',
-          role: 'assistant',
-          type: 'text',
-          text: `Editing "${task.title}". You can describe changes or refine this procedure via chat.`
-        }]);
+        // Reset chat for editing - NO helper message, PAC responds only to user input
+        setTaskChatMessages([]);
       }
     };
     
