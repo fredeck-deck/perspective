@@ -105,6 +105,13 @@ import {
   type ScopeShiftResult,
 } from '@/lib/pac-invariants';
 
+// Drafting Controller (Phase 0 control layer)
+import {
+  draftingController,
+  createEmptyDraftState,
+  type DraftState
+} from '@/lib/pac-controller';
+
 const SIDEBAR_MIN_WIDTH = 260;
 const SIDEBAR_MAX_WIDTH = 560;
 const SIDEBAR_DEFAULT_WIDTH = 320;
@@ -172,11 +179,6 @@ type ConversationWorkingSet = {
   // === CONVERSATION META ===
   turnsWithoutProgress: number;
   lastWarningLevel: 'none' | 'gentle' | 'direct' | 'firm';
-  
-  // === ACTIONABILITY TRACKING ===
-  // Helper guidance is allowed ONLY before first actionable input
-  // After first actionable input: draft, refine, or ask targeted clarification only
-  hasFirstActionableInput: boolean;  // Set to true once, never unset
 };
 
 // Helper to create empty CWS
@@ -188,62 +190,8 @@ function createEmptyCWS(): ConversationWorkingSet {
     schedule: { type: 'unknown', detail: null },
     questions: {},
     turnsWithoutProgress: 0,
-    lastWarningLevel: 'none',
-    hasFirstActionableInput: false  // Set true on first actionable input, never unset
+    lastWarningLevel: 'none'
   };
-}
-
-// ============================================================
-// ACTIONABILITY CLASSIFIER
-// ============================================================
-// Determines if a user message is actionable (contains intent/info PAC can act on)
-// vs non-actionable noise (greetings, nonsense, empty)
-
-function classifyActionability(userMessage: string): { actionable: boolean; reason?: string } {
-  const trimmed = userMessage.trim();
-  
-  // Non-actionable: empty or very short
-  if (trimmed.length < 3) {
-    return { actionable: false, reason: 'too_short' };
-  }
-  
-  // Non-actionable: pure greetings/noise
-  const noisePatterns = [
-    /^(hi|hello|hey|yo|sup|hiya|howdy)[\s!.?]*$/i,
-    /^(thanks|thank you|thx|ty)[\s!.?]*$/i,
-    /^(ok|okay|k|sure|yes|no|yep|nope)[\s!.?]*$/i,
-    /^(test|testing|asdf|aaa+|zzz+)[\s!.?]*$/i,
-    /^[\s\p{Emoji}\p{P}]+$/u,  // Only emoji/punctuation
-  ];
-  
-  if (noisePatterns.some(p => p.test(trimmed))) {
-    return { actionable: false, reason: 'noise' };
-  }
-  
-  // Actionable: contains system names, URLs, action verbs, or substantive description
-  const actionableSignals = [
-    // System/tool names
-    /\b(slack|notion|salesforce|hubspot|zendesk|jira|linear|github|airtable|gmail|intercom)\b/i,
-    // URLs or domains
-    /\b([a-zA-Z0-9-]+\.)+[a-zA-Z]{2,}\b/,
-    // Action verbs
-    /\b(connect|sync|monitor|check|update|create|send|fetch|pull|push|notify|alert|when|every|daily|hourly)\b/i,
-    // Workflow language
-    /\b(whenever|if|then|and then|after|before|step|workflow|automate|loop|procedure)\b/i,
-    // Substantive length with verbs
-    /.{20,}/,  // At least 20 chars suggests intent
-  ];
-  
-  if (actionableSignals.some(p => p.test(trimmed))) {
-    return { actionable: true };
-  }
-  
-  // Default: if it's longer than 10 chars, assume actionable
-  if (trimmed.length > 10) {
-    return { actionable: true };
-  }
-  
-  return { actionable: false, reason: 'unclear' };
 }
 
 // PAC Loop Definition - the extracted understanding
@@ -504,29 +452,15 @@ function pacExtractReasoning(
   // ============================================================
   // Steps describe WHAT the agent does, in order
   
-  // Look for explicit numbered steps - multiple patterns
-  // Pattern 1: "1. step" or "1) step" at line start
-  const lineStartPattern = /(?:^|\n)\s*(\d+)[.\)]\s*(.+?)(?=(?:\n\s*\d+[.\)])|$)/gm;
-  // Pattern 2: "Step 1," or "Step 1." or "step 1:" inline
-  const stepKeywordPattern = /step\s*(\d+)[,.:]\s*(.+?)(?=step\s*\d+|$)/gi;
-  
-  let numberedMatches = [...userMessage.matchAll(lineStartPattern)];
-  
-  // If no line-start numbers, try "Step N" format
-  if (numberedMatches.length === 0) {
-    numberedMatches = [...userMessage.matchAll(stepKeywordPattern)];
-  }
+  // Look for explicit numbered steps
+  const numberedStepPattern = /(?:^|\n)\s*(\d+)[.\)]\s*(.+?)(?=(?:\n\s*\d+[.\)])|$)/gm;
+  const numberedMatches = [...userMessage.matchAll(numberedStepPattern)];
   
   if (numberedMatches.length > 0) {
     // User gave explicit numbered steps - use these
-    // Sort by step number to ensure correct order
-    const sortedMatches = numberedMatches
-      .map(m => ({ num: parseInt(m[1]), desc: m[2].trim() }))
-      .sort((a, b) => a.num - b.num);
-    
-    result.steps = sortedMatches.map((m, i) => ({
+    result.steps = numberedMatches.map((m, i) => ({
       id: i + 1,
-      description: m.desc
+      description: m[2].trim()
     }));
   } else {
     // Extract steps from action verbs and flow words
@@ -984,8 +918,9 @@ function generateRepairResponse(
   sourceName: string,
   userAnswer: string,
   reasoning: PACReasoningResult,
-  cws: ConversationWorkingSet
-): { response: PACResponse; updatedCws: ConversationWorkingSet } {
+  cws: ConversationWorkingSet,
+  draftState: DraftState
+): { response: PACResponse; updatedCws: ConversationWorkingSet; nextDraftState: DraftState } {
   const understanding: string[] = [];
   
   // System-specific acknowledgments
@@ -1015,7 +950,8 @@ function generateRepairResponse(
         message: `Once you share ${blocker.text.toLowerCase().replace(/\?$/, '')}, I'll start building this.`,
         plan: reasoning
       },
-      updatedCws
+      updatedCws,
+      nextDraftState: draftState
     };
   }
   
@@ -1029,7 +965,8 @@ function generateRepairResponse(
         message: blocker.text,
         plan: reasoning
       },
-      updatedCws
+      updatedCws,
+      nextDraftState: draftState
     };
   }
   
@@ -1041,7 +978,8 @@ function generateRepairResponse(
       message: `Here's what I'll build:`,
       plan: reasoning
     },
-    updatedCws: cws
+    updatedCws: cws,
+    nextDraftState: draftState
   };
 }
 
@@ -1065,8 +1003,9 @@ function getLastAskedUrlSource(cws: ConversationWorkingSet): string | undefined 
 function pacGenerateResponseWithCws(
   reasoning: PACReasoningResult,
   cws: ConversationWorkingSet,
-  userMessage: string
-): { response: PACResponse; updatedCws: ConversationWorkingSet } {
+  userMessage: string,
+  draftState: DraftState
+): { response: PACResponse; updatedCws: ConversationWorkingSet; nextDraftState: DraftState } {
   // === Abuse check ===
   const abusePatterns = [
     /\b(fuck|shit|bitch|idiot|stupid)\b/i,
@@ -1078,64 +1017,28 @@ function pacGenerateResponseWithCws(
         type: 'abuse_warning',
         message: `I don't appreciate that. Let's keep this professional. You've been locked out for 5 minutes.`
       },
-      updatedCws: cws
+      updatedCws: cws,
+      nextDraftState: draftState
     };
   }
   
-  // === ACTIONABILITY CLASSIFICATION ===
-  // Helper guidance allowed ONLY before first actionable input
-  // After first actionable: draft, refine, or ask targeted clarification
-  const actionability = classifyActionability(userMessage);
+  const draftResult = draftingController({ priorState: draftState, userMessage });
+  if (draftResult.nextState.activeArtifact === 'loop') {
+    const hasBlockerQuestion = !!draftResult.response.question;
+    return {
+      response: {
+        type: hasBlockerQuestion ? 'clarification' : 'plan_ready',
+        message: draftResult.response.message,
+        reasoning: []
+      },
+      updatedCws: cws,
+      nextDraftState: draftResult.nextState
+    };
+  }
   
   // === Update CWS with reasoning and detect answers ===
   let updatedCws = updateCwsFromReasoning(cws, reasoning, userMessage);
   updatedCws = detectAnswers(userMessage, updatedCws);
-  
-  // Set hasFirstActionableInput once actionable input arrives (never unset)
-  if (actionability.actionable && !updatedCws.hasFirstActionableInput) {
-    updatedCws = { ...updatedCws, hasFirstActionableInput: true };
-  }
-  
-  // === HELPER RECOVERY MECHANISM ===
-  // Helper guidance ONLY as recovery when:
-  // 1. No first actionable input yet, OR
-  // 2. Latest message is non-actionable noise AND we can't apply patch/ask clarification
-  if (!actionability.actionable && !updatedCws.hasFirstActionableInput) {
-    // Before first actionable input - this is handled by creation screen placeholder, not chat
-    // PAC should not emit unsolicited guidance - just wait for actionable input
-    return {
-      response: {
-        type: 'clarification',
-        message: `What would you like to build?`
-      },
-      updatedCws
-    };
-  }
-  
-  // After first actionable input with non-actionable noise - minimal acknowledgment
-  if (!actionability.actionable && updatedCws.hasFirstActionableInput) {
-    // Recovery: acknowledge and re-prompt based on current state
-    const pendingQ = computePendingQuestions(updatedCws);
-    if (pendingQ.length > 0) {
-      const topQ = pendingQ[0];
-      updatedCws = markQuestionAsked(updatedCws, topQ.id, topQ.text, topQ.priority, topQ.sourceId);
-      return {
-        response: {
-          type: 'clarification',
-          message: topQ.text
-        },
-        updatedCws
-      };
-    }
-    // No pending questions - just acknowledge
-    return {
-      response: {
-        type: 'understanding',
-        message: `Got it. Anything else to add?`
-      },
-      updatedCws
-    };
-  }
   
   // === Build understanding summary ===
   const understanding: string[] = [];
@@ -1194,7 +1097,8 @@ function pacGenerateResponseWithCws(
         message: `Once you share ${blocker.text.toLowerCase().replace(/\?$/, '')}, I'll start building this.`,
         plan: reasoning
       },
-      updatedCws
+      updatedCws,
+      nextDraftState: draftResult.nextState
     };
   }
   
@@ -1210,7 +1114,8 @@ function pacGenerateResponseWithCws(
         message: blocker.text,
         plan: reasoning
       },
-      updatedCws
+      updatedCws,
+      nextDraftState: draftResult.nextState
     };
   }
   
@@ -1225,7 +1130,8 @@ function pacGenerateResponseWithCws(
         message: `Got it. Here's the loop I'll build:`,
         plan: reasoning
       },
-      updatedCws
+      updatedCws,
+      nextDraftState: draftResult.nextState
     };
   }
   
@@ -1239,7 +1145,8 @@ function pacGenerateResponseWithCws(
         message: `Got it. Here's the loop I'll build:`,
         plan: reasoning
       },
-      updatedCws
+      updatedCws,
+      nextDraftState: draftResult.nextState
     };
   }
   
@@ -1259,50 +1166,32 @@ function pacGenerateResponseWithCws(
           message: defaultQuestion,
           plan: reasoning
         },
-        updatedCws
+        updatedCws,
+        nextDraftState: draftResult.nextState
       };
     }
   }
   
-  // After first actionable input: NO helper guidance
-  // Ask targeted clarification only
-  if (updatedCws.hasFirstActionableInput) {
-    // Find next unanswered question
-    const nextQ = computePendingQuestions(updatedCws)[0];
-    if (nextQ && canAskQuestion(nextQ.id, updatedCws)) {
-      updatedCws = markQuestionAsked(updatedCws, nextQ.id, nextQ.text, nextQ.priority, nextQ.sourceId);
-      return {
-        response: {
-          type: 'clarification',
-          reasoning: understanding.length > 0 ? understanding : undefined,
-          message: nextQ.text,
-          plan: reasoning
-        },
-        updatedCws
-      };
-    }
-    
-    // No more questions - proceed with what we have
+  if (turnsWithoutProgress === 1) {
     return {
       response: {
-        type: 'plan_ready',
-        reasoning: understanding,
-        message: `Got it. Here's what I'll build:`,
+        type: 'progressive_push',
+        message: `Let me help you define this loop. Tell me:\n\n1. **Which systems?** (e.g., Slack, Notion, Salesforce)\n2. **What should happen?** (e.g., "when X occurs, do Y")`,
         plan: reasoning
       },
-      updatedCws
+      updatedCws,
+      nextDraftState: draftResult.nextState
     };
   }
   
-  // Before first actionable input (recovery from creation screen)
-  // Minimal prompt, no helper guidance in chat
   return {
     response: {
-      type: 'clarification',
-      message: `What would you like to build?`,
+      type: 'progressive_push',
+      message: `I need concrete details to build your loop:\n\n• **System 1:** (name or URL)\n• **System 2:** (name or URL)\n• **Workflow:** What happens in each?\n• **Frequency:** How often?`,
       plan: reasoning
     },
-    updatedCws
+    updatedCws,
+    nextDraftState: draftResult.nextState
   };
 }
 
@@ -5043,6 +4932,11 @@ export default function LoginPage() {
   const processTaskChatMessage = useCallback((message: string) => {
     const generateMsgId = () => `task_msg_${Date.now()}_${Math.random().toString(36).substr(2, 6)}`;
     const lowerMsg = message.toLowerCase();
+    console.log('[PAC_PROOF] submit handler hit');
+    
+    // #region agent log
+    fetch('http://127.0.0.1:7242/ingest/17d836b0-bd18-443e-bafc-39cae213f49c',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({location:'login/page.tsx:processTaskChatMessage',message:'process_task_chat_start',data:{messageLength:message.length},timestamp:Date.now(),sessionId:'debug-session',runId:'pre-fix',hypothesisId:'H2'})}).catch(()=>{});
+    // #endregion agent log
     
     // ============================================================
     // SCOPE SHIFT DETECTION: Check if user is changing topics
@@ -5207,204 +5101,55 @@ export default function LoginPage() {
     
     setTaskChatMessages(prev => [...prev, userMsg, thinkingMsg]);
     
-    // Detect intent: is user adding, replacing, or just providing info?
-    const isAddingSteps = /add(ing)?\s+(a\s+)?step|another\s+step|also\s+need|then\s+(also\s+)?/i.test(lowerMsg);
-    const isReplacingSteps = /replace|change\s+step|update\s+step|instead\s+of/i.test(lowerMsg);
-    const isChangingTitle = /rename|change\s+(the\s+)?title|call\s+it|name\s+it/i.test(lowerMsg);
-    // eslint-disable-next-line @typescript-eslint/no-unused-vars
-    const _isAddingSystem = /use\s+|system\s+is|on\s+\w+\.com|\.io|\.app/i.test(lowerMsg);
+    // Intent detection now handled by Drafting Controller
     
-    // Process the message to extract task info
+    // Process the message via Drafting Controller (pure control layer)
     setTimeout(() => {
-      // Extract systems/sources from message
-      const systemPatterns = [
-        /(?:on|in|from|to|using|system\s+is)\s+(\w+\.(?:com|io|app|co))/gi,
-        /(?:zendesk|salesforce|notion|slack|hubspot|freshdesk|intercom|stripe|loandisk|crm)/gi,
-        /https?:\/\/[^\s]+/gi
-      ];
-      const extractedSystems: string[] = [];
-      for (const pattern of systemPatterns) {
-        const matches = message.match(pattern);
-        if (matches) {
-          matches.forEach(m => {
-            const cleaned = m.replace(/^(on|in|from|to|using|system\s+is)\s+/i, '').trim();
-            if (cleaned && !extractedSystems.includes(cleaned)) {
-              extractedSystems.push(cleaned);
-            }
-          });
-        }
+      const { nextState, response } = draftingController({ priorState: draftState, userMessage: message });
+      setDraftState(nextState);
+
+      if (nextState.procedure) {
+        console.log('[PAC_PROOF] draft committed to UI');
+        setNewTaskForm(prev => ({
+          ...prev,
+          title: nextState.procedure?.title || prev.title,
+          description: nextState.procedure?.description || prev.description,
+          systems: nextState.procedure?.systems || prev.systems,
+          procedureSteps: nextState.procedure?.steps.map(step => ({
+            id: step.id,
+            instructions: step.title,
+            guidance: '',
+            source: step.system
+          })) || prev.procedureSteps
+        }));
       }
-      
-      // Extract steps from numbered lists or action verbs
-      const extractedSteps: Array<{ instruction: string; source?: string }> = [];
-      
-      // Try numbered list first
-      const numberedMatches = [...message.matchAll(/\d+\.\s*([^.\n]+)/g)];
-      if (numberedMatches.length > 0) {
-        numberedMatches.forEach(match => {
-          const instruction = match[1].trim();
-          if (instruction.length > 5) {
-            extractedSteps.push({ instruction });
-          }
-        });
-      }
-      
-      // Try bullet points
-      if (extractedSteps.length === 0) {
-        const bulletMatches = [...message.matchAll(/[-•*]\s*([^.\n]+)/g)];
-        bulletMatches.forEach(match => {
-          const instruction = match[1].trim();
-          if (instruction.length > 5) {
-            extractedSteps.push({ instruction });
-          }
-        });
-      }
-      
-      // If still no steps, and message seems like step descriptions, break into sentences
-      if (extractedSteps.length === 0 && (isAddingSteps || newTaskForm.procedureSteps.length === 0)) {
-        const sentences = message.split(/[.!?]+/).filter(s => s.trim().length > 15);
-        sentences.forEach((sentence, idx) => {
-          if (idx < 5) { // Max 5 steps
-            const cleaned = sentence.trim();
-            // Skip meta-sentences like "I need you to..."
-            if (!cleaned.match(/^(i\s+need|can\s+you|please|the\s+task)/i)) {
-              extractedSteps.push({ instruction: cleaned });
-            }
-          }
-        });
-      }
-      
-      // Determine extracted type if not already set
-      const extractedType = deriveTaskType(message);
-      
-      // Build response parts
-      const updates: string[] = [];
-      
-      // Update the form intelligently based on intent
-      setNewTaskForm(prev => {
-        const newForm = { ...prev };
-        
-        // Handle title: only set if empty or explicitly changing
-        if (isChangingTitle || !prev.title) {
-          // Try to extract a concise title
-          const titleMatch = message.match(/(?:call\s+it|name\s+it|title[:\s]+)["']?([^"'\n.]+)["']?/i);
-          if (titleMatch) {
-            newForm.title = titleMatch[1].trim();
-            updates.push(`✏️ Title updated`);
-          } else if (!prev.title) {
-            // Use first part of message as title
-            const shortTitle = message.slice(0, 80).split(/[.!?\n]/)[0].trim();
-            newForm.title = shortTitle + (shortTitle.length < message.length ? '...' : '');
-            updates.push(`📋 Procedure created`);
-          }
-        }
-        
-        // Handle type
-        if (extractedType !== 'other' && (prev.type === 'other' || prev.type === 'customer-ops')) {
-          newForm.type = extractedType;
-          updates.push(`🏷️ Category: ${extractedType.replace('-', ' ')}`);
-        }
-        
-        // Handle systems: always add new ones
-        if (extractedSystems.length > 0) {
-          const newSystems = extractedSystems.filter(s => !prev.systems.includes(s));
-          if (newSystems.length > 0) {
-            newForm.systems = [...prev.systems, ...newSystems];
-            updates.push(`🔗 Added system${newSystems.length > 1 ? 's' : ''}: ${newSystems.join(', ')}`);
-          }
-        }
-        
-        // Handle steps: add or replace based on intent
-        if (extractedSteps.length > 0) {
-          if (isReplacingSteps || prev.procedureSteps.length === 0) {
-            // Replace all steps
-            newForm.procedureSteps = extractedSteps.map((s, i) => ({
-              id: `step-${Date.now()}-${i}`,
-              instructions: s.instruction,
-              guidance: '',
-              source: s.source
-            }));
-            updates.push(`📝 ${extractedSteps.length} step${extractedSteps.length > 1 ? 's' : ''} defined`);
-          } else if (isAddingSteps) {
-            // Add to existing steps
-            const newSteps = extractedSteps.map((s, i) => ({
-              id: `step-${Date.now()}-${i}`,
-              instructions: s.instruction,
-              guidance: '',
-              source: s.source
-            }));
-            newForm.procedureSteps = [...prev.procedureSteps, ...newSteps];
-            updates.push(`➕ Added ${extractedSteps.length} step${extractedSteps.length > 1 ? 's' : ''}`);
-          } else {
-            // Default: replace if this looks like a full task description
-            newForm.procedureSteps = extractedSteps.map((s, i) => ({
-              id: `step-${Date.now()}-${i}`,
-              instructions: s.instruction,
-              guidance: '',
-              source: s.source
-            }));
-            updates.push(`📝 ${extractedSteps.length} step${extractedSteps.length > 1 ? 's' : ''} identified`);
-          }
-        }
-        
-        return newForm;
-      });
-      
-      // Build response message
-      let responseText = '';
-      
-      if (updates.length > 0) {
-        responseText = updates.join('\n');
-      }
-      
-      // Determine what's still needed
-      const needsMoreSteps = extractedSteps.length === 0 && newTaskForm.procedureSteps.length === 0;
-      const needsSystem = extractedSystems.length === 0 && newTaskForm.systems.length === 0;
-      
-      // Add contextual follow-up
-      if (needsMoreSteps && needsSystem) {
-        responseText += '\n\n---\n\nCan you walk me through the **steps** to complete this procedure, and what **system** (like Zendesk, your CRM, etc.) the agent will work in?';
-      } else if (needsMoreSteps) {
-        responseText += '\n\n---\n\nWhat are the **specific steps** an agent should follow? You can list them or describe them naturally.';
-      } else if (needsSystem) {
-        responseText += '\n\n---\n\nWhat **system or URL** will the agent use?';
-      } else if (updates.length > 0) {
-        responseText += '\n\n✅ Procedure updated. Keep chatting to refine, or save when ready.';
-      } else {
-        responseText += 'Got it. What would you like to change? You can add steps, update systems, or refine the description.';
-      }
-      
-      // Remove thinking message and add response
+
+      const responseText = response.message;
       setTaskChatMessages(prev => {
         const filtered = prev.filter(m => m.type !== 'status');
         const responseMsg: TaskChatMessage = {
           id: generateMsgId(),
           role: 'assistant',
           type: 'text',
-          text: responseText
+          text: responseText.trim()
         };
         return [...filtered, responseMsg];
       });
-      
-      // Add task plan card if we have meaningful content
-      const hasContent = (extractedSteps.length > 0 || newTaskForm.procedureSteps.length > 0) && 
-                         (extractedSystems.length > 0 || newTaskForm.systems.length > 0);
-      if (hasContent) {
+
+      // Add task plan card based on controller snapshot
+      const procedureSnapshot = nextState.procedure;
+      if (procedureSnapshot) {
         setTimeout(() => {
-          const finalSteps = extractedSteps.length > 0 ? extractedSteps : 
-            newTaskForm.procedureSteps.map(s => ({ instruction: s.instructions }));
-          const finalSystems = extractedSystems.length > 0 ? extractedSystems : newTaskForm.systems;
-          
           const planCard: TaskChatMessage = {
             id: generateMsgId(),
             role: 'assistant',
             type: 'task_plan',
             taskPlanData: {
-              title: newTaskForm.title || message.slice(0, 60),
-              type: extractedType !== 'other' ? extractedType : newTaskForm.type,
-              systems: finalSystems,
-              steps: finalSteps,
-              isReady: finalSteps.length > 0 && finalSystems.length > 0
+              title: procedureSnapshot.title || message.slice(0, 60),
+              type: newTaskForm.type,
+              systems: procedureSnapshot.systems,
+              steps: procedureSnapshot.steps.map(s => ({ instruction: s.title })),
+              isReady: procedureSnapshot.status === 'ready'
             }
           };
           setTaskChatMessages(prev => [...prev, planCard]);
@@ -5416,10 +5161,19 @@ export default function LoginPage() {
   // Reset task chat when starting new task
   const resetTaskChat = useCallback(() => {
     // NO helper message in chat - guidance belongs in placeholder text only
-    // PAC should NEVER post a message before user's first input
     setTaskChatMessages([]);
     setTaskChatInput('');
   }, []);
+
+  // Debug: layout instrumentation for steps list and VM panel
+  useEffect(() => {
+    const stepsList = document.querySelector('[data-procedure-steps-list]') as HTMLElement | null;
+    const vmPanel = document.querySelector('[data-procedure-vm]') as HTMLElement | null;
+    if (!stepsList || !vmPanel) return;
+    // #region agent log
+    fetch('http://127.0.0.1:7242/ingest/17d836b0-bd18-443e-bafc-39cae213f49c',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({location:'login/page.tsx:procedureLayout',message:'procedure_steps_vm_layout',data:{stepsCount:newTaskForm.procedureSteps.length,stepsScrollHeight:stepsList.scrollHeight,stepsClientHeight:stepsList.clientHeight,vmClientHeight:vmPanel.clientHeight},timestamp:Date.now(),sessionId:'debug-session',runId:'pre-fix',hypothesisId:'H6'})}).catch(()=>{});
+    // #endregion agent log
+  }, [newTaskForm.procedureSteps.length]);
   
   // Initialize task chat when entering new task mode
   useEffect(() => {
@@ -6552,8 +6306,15 @@ export default function LoginPage() {
   // CONVERSATION WORKING SET (CWS) - Single Source of Truth
   // ============================================================
   const [cws, setCws] = useState<ConversationWorkingSet>(createEmptyCWS);
+  const [draftState, setDraftState] = useState<DraftState>(createEmptyDraftState);
   const [pacCurrentPlan, setPacCurrentPlan] = useState<PACReasoningResult | null>(null);
   const [pacLockedUntil, setPacLockedUntil] = useState<number | null>(null);
+  
+  // #region agent log
+  useEffect(() => {
+    fetch('http://127.0.0.1:7242/ingest/17d836b0-bd18-443e-bafc-39cae213f49c',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({location:'login/page.tsx:AppMount',message:'ui_mounted',data:{},timestamp:Date.now(),sessionId:'debug-session',runId:'pre-fix',hypothesisId:'H5'})}).catch(()=>{});
+  }, []);
+  // #endregion agent log
   
   // Process message with PAC (Perspective AI Chat) - Simple, Conversational
   const processFirstMessage = useCallback((taskDescription: string) => {
@@ -6655,20 +6416,23 @@ export default function LoginPage() {
         const domainMatch = taskDescription.match(/\b([a-zA-Z0-9-]+\.)+[a-zA-Z]{2,}\b/);
         if (domainMatch) {
           // Use repair response for better UX
-          const result = generateRepairResponse(lastUrlSourceName, domainMatch[0], reasoning, cws);
+          const result = generateRepairResponse(lastUrlSourceName, domainMatch[0], reasoning, cws, draftState);
           response = result.response;
           updatedCws = result.updatedCws;
+          setDraftState(result.nextDraftState);
         } else {
           // Normal response generation using CWS
-          const result = pacGenerateResponseWithCws(reasoning, cws, taskDescription);
+          const result = pacGenerateResponseWithCws(reasoning, cws, taskDescription, draftState);
           response = result.response;
           updatedCws = result.updatedCws;
+          setDraftState(result.nextDraftState);
         }
       } else {
         // Normal response generation using CWS
-        const result = pacGenerateResponseWithCws(reasoning, cws, taskDescription);
+        const result = pacGenerateResponseWithCws(reasoning, cws, taskDescription, draftState);
         response = result.response;
         updatedCws = result.updatedCws;
+        setDraftState(result.nextDraftState);
       }
       
       // ============================================================
@@ -6844,7 +6608,7 @@ export default function LoginPage() {
       
     }, 600); // Slightly faster response for conversational feel
     
-  }, [chatMessages, pacCurrentPlan, cws, pacLockedUntil, initializeAndStartExecution]);
+  }, [chatMessages, pacCurrentPlan, cws, draftState, pacLockedUntil, initializeAndStartExecution]);
 
   // Handle question answer
   const handleQuestionAnswer = useCallback((questionId: string, answer: string) => {
@@ -7334,8 +7098,8 @@ export default function LoginPage() {
       return; // Exit immediately - no loop creation during onboarding
     }
     
-    // POST-ONBOARDING ONLY: Create new thread - NO welcome message, PAC responds only to user input
-    createNewThread(undefined, false);
+    // POST-ONBOARDING ONLY: Create new thread with welcome message
+    createNewThread(undefined, true);
     setIntent("");
     setHeaderMenuOpen(false);
     
@@ -8658,8 +8422,13 @@ export default function LoginPage() {
           escalationRules: task.escalationRules || '',
           status: task.status
         });
-        // Reset chat for editing - NO helper message, PAC responds only to user input
-        setTaskChatMessages([]);
+        // Reset chat for this task
+        setTaskChatMessages([{
+          id: 'task_welcome',
+          role: 'assistant',
+          type: 'text',
+          text: `Editing "${task.title}". You can describe changes or refine this procedure via chat.`
+        }]);
       }
     };
     
@@ -10134,7 +9903,7 @@ export default function LoginPage() {
                           <Send size={12} />
                         </button>
                       </div>
-                    </form>
+          </form>
                   </div>
                 </div>
           </div>
@@ -10216,7 +9985,7 @@ export default function LoginPage() {
                           </div>
                           
                           {/* Temporal Behavior */}
-                          <div className="space-y-3">
+          <div className="space-y-3">
                             {/* Activation Mode */}
                             <div className="flex items-center justify-between">
                               <span className="text-[10px] text-zinc-500 uppercase tracking-wider">When</span>
@@ -10299,7 +10068,7 @@ export default function LoginPage() {
                                   Click Deploy again to confirm.
                                 </p>
                               </div>
-                              <button
+            <button
                                 onClick={() => setConsequenceWarning(null)}
                                 className="p-1 text-zinc-500 hover:text-zinc-400"
                               >
@@ -11470,6 +11239,9 @@ export default function LoginPage() {
                             onKeyDown={(e) => {
                               if (e.key === 'Enter' && !e.shiftKey && taskChatInput.trim()) {
                                 e.preventDefault();
+                                // #region agent log
+                                fetch('http://127.0.0.1:7242/ingest/17d836b0-bd18-443e-bafc-39cae213f49c',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({location:'login/page.tsx:taskComposer',message:'task_submit_keydown',data:{inputLength:taskChatInput.trim().length},timestamp:Date.now(),sessionId:'debug-session',runId:'pre-fix',hypothesisId:'H2'})}).catch(()=>{});
+                                // #endregion agent log
                                 processTaskChatMessage(taskChatInput.trim());
                                 setTaskChatInput('');
                               }
@@ -11483,6 +11255,9 @@ export default function LoginPage() {
                             <button
                               onClick={() => {
                                 if (taskChatInput.trim()) {
+                                  // #region agent log
+                                  fetch('http://127.0.0.1:7242/ingest/17d836b0-bd18-443e-bafc-39cae213f49c',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({location:'login/page.tsx:taskComposer',message:'task_submit_click',data:{inputLength:taskChatInput.trim().length},timestamp:Date.now(),sessionId:'debug-session',runId:'pre-fix',hypothesisId:'H2'})}).catch(()=>{});
+                                  // #endregion agent log
                                   processTaskChatMessage(taskChatInput.trim());
                                   setTaskChatInput('');
                                 }
@@ -11571,7 +11346,7 @@ export default function LoginPage() {
                                         className="text-xs text-blue-400 hover:text-blue-300"
                                       >
                                         Continue here
-                                      </button>
+            </button>
                                       <span className="text-zinc-600">|</span>
                                       <button
                                         onClick={() => {
@@ -11663,6 +11438,9 @@ export default function LoginPage() {
                                 if (e.key === 'Enter' && !e.shiftKey) {
                                   e.preventDefault();
                                   if (taskChatInput.trim()) {
+                                    // #region agent log
+                                    fetch('http://127.0.0.1:7242/ingest/17d836b0-bd18-443e-bafc-39cae213f49c',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({location:'login/page.tsx:taskComposerAlt',message:'task_submit_keydown_alt',data:{inputLength:taskChatInput.trim().length},timestamp:Date.now(),sessionId:'debug-session',runId:'pre-fix',hypothesisId:'H2'})}).catch(()=>{});
+                                    // #endregion agent log
                                     processTaskChatMessage(taskChatInput.trim());
                                     setTaskChatInput('');
                                   }
@@ -11673,9 +11451,12 @@ export default function LoginPage() {
                               style={{ height: `${chatInputHeight}px`, minHeight: `${COMPOSER_MIN_HEIGHT}px`, maxHeight: `${COMPOSER_MAX_HEIGHT}px` }}
                               placeholder="Add steps, change systems, refine details..."
                             />
-                            <button
+            <button
                               onClick={() => {
                                 if (taskChatInput.trim()) {
+                                  // #region agent log
+                                  fetch('http://127.0.0.1:7242/ingest/17d836b0-bd18-443e-bafc-39cae213f49c',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({location:'login/page.tsx:taskComposerAlt',message:'task_submit_click_alt',data:{inputLength:taskChatInput.trim().length},timestamp:Date.now(),sessionId:'debug-session',runId:'pre-fix',hypothesisId:'H2'})}).catch(()=>{});
+                                  // #endregion agent log
                                   processTaskChatMessage(taskChatInput.trim());
                                   setTaskChatInput('');
                                 }
@@ -12061,7 +11842,7 @@ export default function LoginPage() {
                       </div>
                       
                       {/* VM Preview - like Loop */}
-                      <div className="border-t border-white/[0.04] p-4">
+                      <div className="border-t border-white/[0.04] p-4" data-procedure-vm>
                         <div className="flex items-center gap-2 mb-3">
                           <Monitor size={14} className="text-zinc-500" />
                           <span className="text-xs font-medium text-zinc-400 uppercase tracking-wider">Live View</span>
@@ -12197,6 +11978,9 @@ export default function LoginPage() {
                               if (e.key === 'Enter' && !e.shiftKey) {
                                 e.preventDefault();
                                 if (taskChatInput.trim()) {
+                                  // #region agent log
+                                  fetch('http://127.0.0.1:7242/ingest/17d836b0-bd18-443e-bafc-39cae213f49c',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({location:'login/page.tsx:taskComposerAlt2',message:'task_submit_keydown_alt2',data:{inputLength:taskChatInput.trim().length},timestamp:Date.now(),sessionId:'debug-session',runId:'pre-fix',hypothesisId:'H2'})}).catch(()=>{});
+                                  // #endregion agent log
                                   processTaskChatMessage(taskChatInput.trim());
                                   setTaskChatInput('');
                                 }
@@ -12210,6 +11994,9 @@ export default function LoginPage() {
                           <button 
                             onClick={() => {
                               if (taskChatInput.trim()) {
+                                  // #region agent log
+                                  fetch('http://127.0.0.1:7242/ingest/17d836b0-bd18-443e-bafc-39cae213f49c',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({location:'login/page.tsx:taskComposerAlt2',message:'task_submit_click_alt2',data:{inputLength:taskChatInput.trim().length},timestamp:Date.now(),sessionId:'debug-session',runId:'pre-fix',hypothesisId:'H2'})}).catch(()=>{});
+                                  // #endregion agent log
                                 processTaskChatMessage(taskChatInput.trim());
                                 setTaskChatInput('');
                               }
@@ -12301,7 +12088,7 @@ export default function LoginPage() {
                       </div>
                       
                       {/* Steps List - Simplified like Loop */}
-                      <div className="p-4 pt-0 space-y-2">
+                      <div className="p-4 pt-0 space-y-2" data-procedure-steps-list>
                         {newTaskForm.procedureSteps.length > 0 ? (
                           <>
                             {newTaskForm.procedureSteps.map((step, idx) => {
@@ -12751,8 +12538,8 @@ export default function LoginPage() {
                           </div>
                           <p className="text-[11px] text-zinc-500">When to involve humans, exception handling, approval chains</p>
                         </div>
-                      </div>
-                      
+        </div>
+
                       <button
                         onClick={() => {
                           const now = new Date().toISOString();
@@ -12776,8 +12563,8 @@ export default function LoginPage() {
                       >
                         <Plus size={14} /> Create Your First Guideline
                       </button>
-                    </div>
-                  </div>
+        </div>
+      </div>
                 ) : (
                   <div className="space-y-4">
                     {guidelinesConfig.guidelines.map((guideline) => (
@@ -13895,10 +13682,10 @@ export default function LoginPage() {
                       return (
                         <div className="flex-1 flex items-center justify-center">
                           <p className="text-zinc-500">Procedure not found</p>
-                        </div>
-                      );
-                    }
-                    
+    </div>
+  );
+}
+
                     return (
                       <>
                         {/* Header with breadcrumb */}
